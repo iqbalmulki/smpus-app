@@ -1,3 +1,4 @@
+import os
 import streamlit as st
 import pandas as pd
 import requests
@@ -98,11 +99,12 @@ for key, default in [
     ('last_csv_url', ''), ('notif', None), ('pending_delete_ids', []),
     ('user_history_status', {}), ('show_csv_input', False),
     ('confirm_hapus_massal', False),
+    ('randomize_preview', []), ('randomize_preview_meta', {}),
 ]:
     if key not in st.session_state:
         st.session_state[key] = default
 
-API_BASE = "https://web-production-dc35a.up.railway.app/api"
+API_BASE = os.environ.get("API_BASE", "http://127.0.0.1:8000/api")
 
 DAFTAR_NAMA = [
     "Isep Deni Herdian, S.Kep.,MMRS","Isep Suhendar,SKM",
@@ -401,6 +403,88 @@ def generate_csv(data, filename="jadwal.csv"):
     st.download_button("⬇ Download CSV", data=csv_bytes, file_name=filename,
                        mime='text/csv', use_container_width=True)
 
+# ── KALENDER BULANAN HELPER ──
+def render_calendar_view(bulan, tahun, kegiatan_list, libur_list=None, key_prefix="cal"):
+    libur_map = {}
+    for l in (libur_list or []):
+        libur_map[str(l.get('tanggal', ''))] = l
+
+    keg_map = defaultdict(list)
+    for k in (kegiatan_list or []):
+        keg_map[str(k.get('tanggal', ''))].append(k)
+
+    nama_bulan = calendar.month_name[bulan]
+    st.markdown(f"#### :material/calendar_month: Kalender {nama_bulan} {tahun}")
+
+    hari_header = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"]
+    h_cols = st.columns(7)
+    for idx, h_name in enumerate(hari_header):
+        color = "#dc2626" if idx == 6 else "#14532d"
+        h_cols[idx].markdown(
+            f"<div style='text-align:center;font-weight:700;color:{color};padding:4px 0;'>{h_name}</div>",
+            unsafe_allow_html=True,
+        )
+
+    cal_matrix = calendar.monthcalendar(tahun, bulan)
+    today_str = str(date.today())
+    dates_with_events = []
+
+    for week in cal_matrix:
+        cols = st.columns(7)
+        for idx, day_num in enumerate(week):
+            with cols[idx]:
+                if day_num == 0:
+                    st.markdown("<div style='min-height:92px;'></div>", unsafe_allow_html=True)
+                    continue
+                tgl_str = f"{tahun}-{bulan:02d}-{day_num:02d}"
+                day_events = keg_map.get(tgl_str, [])
+                libur = libur_map.get(tgl_str)
+                if day_events or libur:
+                    dates_with_events.append(tgl_str)
+
+                with st.container(border=True, height=115):
+                    if tgl_str == today_str:
+                        st.markdown(f"**:green[{day_num} • Hari ini]**")
+                    elif idx == 6 or libur:
+                        st.markdown(f"**:red[{day_num}]**")
+                    else:
+                        st.markdown(f"**{day_num}**")
+
+                    if libur:
+                        ket = str(libur.get('keterangan', 'Libur'))[:18]
+                        st.caption(f":red[{ket}]")
+                    if day_events:
+                        st.caption(f":green[{len(day_events)} kegiatan]")
+                        first_k = str(day_events[0].get('kegiatan', ''))[:16]
+                        st.caption(first_k)
+
+    st.markdown("---")
+    all_days_in_month = [f"{tahun}-{bulan:02d}-{d:02d}" for w in cal_matrix for d in w if d != 0]
+    default_idx = 0
+    if today_str in all_days_in_month:
+        default_idx = all_days_in_month.index(today_str)
+    elif dates_with_events:
+        default_idx = all_days_in_month.index(dates_with_events[0])
+
+    selected_tgl = st.selectbox(
+        "Lihat detail kegiatan pada tanggal",
+        options=all_days_in_month,
+        index=default_idx,
+        key=f"{key_prefix}_detail_tgl",
+    )
+    if selected_tgl in libur_map:
+        l_info = libur_map[selected_tgl]
+        st.warning(f"Hari Libur ({l_info.get('jenis', 'nasional')}): {l_info.get('keterangan', '')}")
+
+    sel_events = keg_map.get(selected_tgl, [])
+    if sel_events:
+        df_sel = pd.DataFrame(sel_events)[['kegiatan', 'lokasi', 'penyerta']]
+        df_sel.columns = ['Kegiatan', 'Lokasi', 'Penyerta']
+        st.dataframe(df_sel, width="stretch", hide_index=True, alt="Detail kegiatan pada tanggal terpilih")
+    else:
+        st.info("Tidak ada kegiatan terjadwal pada tanggal ini.")
+
+
 # ── TOKEN URL ──
 params = st.query_params
 if not st.session_state.logged_in and 'token' in params:
@@ -485,205 +569,242 @@ if st.session_state.page=="user":
                 st.markdown(f"<div style='background:#eff6ff;border:1px solid #bfdbfe;padding:1rem;border-radius:12px;margin-bottom:0.75rem;'><i class='fa-solid fa-calendar-check'></i> <b>Besok:</b><ul>{items}</ul></div>", unsafe_allow_html=True)
     except: pass
 
-    col1,col2=st.columns([2,1])
-    with col1:
-        st.markdown('<div style="display:flex;align-items:center;gap:8px;margin-bottom:0.5rem"><i class="fa-solid fa-magnifying-glass" style="color:#14532d;"></i><span style="font-size:1.3rem;font-weight:700;color:#14532d;">Cari Jadwal Kegiatan</span></div>', unsafe_allow_html=True)
-        with st.form("user_form"):
-            nama=st.selectbox("Nama Lengkap", DAFTAR_NAMA)
-            tanggal=st.date_input("Tanggal", datetime.now().date())
-            if st.form_submit_button("Cari"):
-                resp=api_get("search-user/", params={"nama":nama,"tanggal":str(tanggal)})
-                if resp.status_code==200 and resp.json():
-                    hasil=resp.json()
-                    tgl_fmt=tanggal.strftime('%A, %d %B %Y')
-                    items=""
-                    for h in hasil:
-                        peny_list = parse_penyerta(h['penyerta'])
-                        peny_items = ''.join(f'<span>{p}</span>' for p in peny_list) if peny_list else f'<span>{h["penyerta"]}</span>'
-                        items+=f"""<div class="receipt-item">
-                            <div class="receipt-item-title">{h['kegiatan']}</div>
-                            <div class="receipt-item-row"><span class="receipt-item-label">Lokasi</span><span class="receipt-item-value">{h['lokasi']}</span></div>
-                            <div class="receipt-item-row"><span class="receipt-item-label">Penyerta</span><div class="receipt-item-value"><div class="receipt-penyerta-list">{peny_items}</div></div></div>
-                        </div>"""
-                    st.markdown(f"<div class='receipt-box'><div class='receipt-header'><h3>Jadwal Kegiatan</h3><p>{tgl_fmt}</p></div><div class='receipt-body'>{items}</div><div class='receipt-footer'><div class='receipt-barcode'>|||||||||||||||||||||||</div>Puskesmas Sangkali</div></div>", unsafe_allow_html=True)
-                else: st.warning("Tidak ada kegiatan.")
-    with col2:
-        st.markdown('<div class="data-card"><div style="display:flex;align-items:center;gap:6px;margin-bottom:0.5rem"><i class="fa-solid fa-circle-info" style="color:#14532d;"></i><span style="font-weight:700;color:#14532d;">Informasi</span></div><ul style="font-size:0.88rem;line-height:1.8;"><li>Datang 15 menit lebih awal</li><li>Bawa KMS/BPJS</li><li>Gunakan masker</li></ul></div>', unsafe_allow_html=True)
+    user_view = st.segmented_control(
+        "Tampilan",
+        ["Pencarian & Riwayat", "Kalender Bulanan"],
+        default="Pencarian & Riwayat",
+        key="user_view_mode",
+        label_visibility="collapsed",
+    )
+
+    if user_view == "Kalender Bulanan":
+        uc1, uc2 = st.columns(2)
+        with uc1:
+            u_bulan = st.selectbox(
+                "Bulan", range(1, 13),
+                index=datetime.now().month - 1,
+                format_func=lambda x: calendar.month_name[x],
+                key="u_cal_bulan",
+            )
+        with uc2:
+            u_tahun = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2035, key="u_cal_tahun")
+        try:
+            r_keg = api_get(f"jadwal-bulan/{int(u_tahun)}/{int(u_bulan)}/")
+            keg_data = r_keg.json() if r_keg.status_code == 200 else []
+            r_lib = api_get(f"hari-libur-tahun/{int(u_tahun)}/")
+            lib_data = r_lib.json().get('hari_libur', []) if r_lib.status_code == 200 else []
+            render_calendar_view(int(u_bulan), int(u_tahun), keg_data, lib_data, key_prefix="user_cal")
+        except Exception as e:
+            st.error(f"Gagal memuat kalender: {e}")
+    else:
+        col1, col2 = st.columns([2, 1])
+        with col1:
+            st.markdown('<div style="display:flex;align-items:center;gap:8px;margin-bottom:0.5rem"><i class="fa-solid fa-magnifying-glass" style="color:#14532d;"></i><span style="font-size:1.3rem;font-weight:700;color:#14532d;">Cari Jadwal Kegiatan</span></div>', unsafe_allow_html=True)
+            with st.form("user_form"):
+                nama = st.selectbox("Nama Lengkap", DAFTAR_NAMA)
+                tanggal = st.date_input("Tanggal", datetime.now().date())
+                if st.form_submit_button("Cari"):
+                    resp = api_get("search-user/", params={"nama": nama, "tanggal": str(tanggal)})
+                    if resp.status_code == 200 and resp.json():
+                        hasil = resp.json()
+                        tgl_fmt = tanggal.strftime('%A, %d %B %Y')
+                        items = ""
+                        for h in hasil:
+                            peny_list = parse_penyerta(h['penyerta'])
+                            peny_items = ''.join(f'<span>{p}</span>' for p in peny_list) if peny_list else f'<span>{h["penyerta"]}</span>'
+                            items += f"""<div class="receipt-item">
+                                <div class="receipt-item-title">{h['kegiatan']}</div>
+                                <div class="receipt-item-row"><span class="receipt-item-label">Lokasi</span><span class="receipt-item-value">{h['lokasi']}</span></div>
+                                <div class="receipt-item-row"><span class="receipt-item-label">Penyerta</span><div class="receipt-item-value"><div class="receipt-penyerta-list">{peny_items}</div></div></div>
+                            </div>"""
+                        st.markdown(f"<div class='receipt-box'><div class='receipt-header'><h3>Jadwal Kegiatan</h3><p>{tgl_fmt}</p></div><div class='receipt-body'>{items}</div><div class='receipt-footer'><div class='receipt-barcode'>|||||||||||||||||||||||</div>Puskesmas Sangkali</div></div>", unsafe_allow_html=True)
+                    else:
+                        st.warning("Tidak ada kegiatan.")
+        with col2:
+            st.markdown('<div class="data-card"><div style="display:flex;align-items:center;gap:6px;margin-bottom:0.5rem"><i class="fa-solid fa-circle-info" style="color:#14532d;"></i><span style="font-weight:700;color:#14532d;">Informasi</span></div><ul style="font-size:0.88rem;line-height:1.8;"><li>Datang 15 menit lebih awal</li><li>Bawa KMS/BPJS</li><li>Gunakan masker</li></ul></div>', unsafe_allow_html=True)
 
         # ── Riwayat Kehadiran ──
-    st.markdown("---")
-    st.markdown('<div style="display:flex;align-items:center;gap:8px;margin-bottom:0.5rem"><i class="fa-solid fa-clock-rotate-left" style="color:#14532d;"></i><span style="font-size:1.2rem;font-weight:700;color:#14532d;">Riwayat Kehadiran Saya</span></div>', unsafe_allow_html=True)
-    cf1, cf2, cf3 = st.columns([2, 2, 1])
-    with cf1:
-        nama_riwayat = st.selectbox("Nama", DAFTAR_NAMA, key="nama_riwayat")
-    with cf2:
-        bulan_riwayat = st.selectbox("Bulan", ["Semua"] + list(calendar.month_name)[1:], key="bulan_riwayat")
-    with cf3:
-        tahun_riwayat = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2030)
+        st.markdown("---")
+        st.markdown('<div style="display:flex;align-items:center;gap:8px;margin-bottom:0.5rem"><i class="fa-solid fa-clock-rotate-left" style="color:#14532d;"></i><span style="font-size:1.2rem;font-weight:700;color:#14532d;">Riwayat Kehadiran Saya</span></div>', unsafe_allow_html=True)
+        cf1, cf2, cf3 = st.columns([2, 2, 1])
+        with cf1:
+            nama_riwayat = st.selectbox("Nama", DAFTAR_NAMA, key="nama_riwayat")
+        with cf2:
+            bulan_riwayat = st.selectbox("Bulan", ["Semua"] + list(calendar.month_name)[1:], key="bulan_riwayat")
+        with cf3:
+            tahun_riwayat = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2030, key="tahun_riwayat")
 
-    if st.button("Tampilkan Riwayat"):
-        try:
-            resp = api_get("search-user/", params={"nama": nama_riwayat})
-            raw_data = None
-            if resp.status_code == 200:
-                raw_data = resp.json()
-            else:
-                for use_auth in ([True, False] if st.session_state.logged_in else [False]):
-                    try:
-                        r2 = api_get("kegiatan/", auth=use_auth)
-                        if r2.status_code == 200:
-                            all_d = r2.json()
-                            kw = nama_riwayat.split(",")[0].strip()
-                            raw_data = [d for d in all_d if kw.lower() in d.get("penyerta", "").lower()]
-                            break
-                    except:
-                        continue
+        if st.button("Tampilkan Riwayat", key="btn_tampilkan_riwayat"):
+            st.session_state["show_riwayat_panel"] = True
 
-            if not raw_data:
-                st.info("Belum ada data kegiatan di sistem.")
-            else:
-                df = pd.DataFrame(raw_data)
-                df["tanggal_dt"] = pd.to_datetime(df["tanggal"], errors="coerce")
-                df_filtered = df[df["tanggal_dt"].dt.year == tahun_riwayat]
-                if bulan_riwayat != "Semua":
-                    bulan_num = list(calendar.month_name).index(bulan_riwayat)
-                    df_filtered = df_filtered[df_filtered["tanggal_dt"].dt.month == bulan_num]
-                df_filtered = df_filtered.sort_values("tanggal_dt", ascending=False)
+        if st.session_state.get("show_riwayat_panel", False):
+            try:
+                resp = api_get("search-user/", params={"nama": nama_riwayat})
+                raw_data = resp.json() if resp.status_code == 200 else []
 
-                if df_filtered.empty:
-                    st.info(f"Tidak ada kegiatan ditemukan untuk {nama_riwayat}.")
+                # Ambil status kehadiran tersimpan dari DB
+                db_kehadiran_map = {}
+                try:
+                    rk = api_get("kehadiran/", params={"nama_pegawai": nama_riwayat})
+                    if rk.status_code == 200:
+                        for item in rk.json():
+                            db_kehadiran_map[item["kegiatan"]] = item["status"]
+                except Exception:
+                    pass
+
+                if not raw_data:
+                    st.info("Belum ada data kegiatan di sistem.")
                 else:
-                    # Header receipt
-                    st.markdown(f"""
-                    <div class="receipt-box" style="margin-bottom:0;border-radius:4px 4px 0 0;">
-                        <div class="receipt-header">
-                            <h3>Riwayat Kehadiran</h3>
-                            <p>{nama_riwayat}</p>
-                        </div>
-                    </div>
-                    """, unsafe_allow_html=True)
+                    df = pd.DataFrame(raw_data)
+                    df["tanggal_dt"] = pd.to_datetime(df["tanggal"], errors="coerce")
+                    df_filtered = df[df["tanggal_dt"].dt.year == tahun_riwayat]
+                    if bulan_riwayat != "Semua":
+                        bulan_num = list(calendar.month_name).index(bulan_riwayat)
+                        df_filtered = df_filtered[df_filtered["tanggal_dt"].dt.month == bulan_num]
+                    df_filtered = df_filtered.sort_values("tanggal_dt", ascending=False)
 
-                    today_ = date.today()
-                    rows_list = list(df_filtered.iterrows())
+                    if df_filtered.empty:
+                        st.info(f"Tidak ada kegiatan ditemukan untuk {nama_riwayat}.")
+                    else:
+                        # Ringkasan KPI kehadiran pegawai
+                        hadir_cnt = 0
+                        tidak_cnt = 0
+                        for _, r_sum in df_filtered.iterrows():
+                            k_id = r_sum.get("id")
+                            uk = f"{r_sum['tanggal']}|{r_sum['kegiatan']}|{r_sum['lokasi']}"
+                            st_val = db_kehadiran_map.get(k_id, st.session_state.user_history_status.get(uk, "belum"))
+                            if st_val == "hadir":
+                                hadir_cnt += 1
+                            elif st_val == "tidak_hadir":
+                                tidak_cnt += 1
 
-                    for idx, (_, row) in enumerate(rows_list):
-                        unique_key = f"{row['tanggal']}|{row['kegiatan']}|{row['lokasi']}"
-                        status = st.session_state.user_history_status.get(unique_key, "belum")
-                        tgl_dt = row["tanggal_dt"]
-                        tgl_fmt = tgl_dt.strftime("%A, %d %B %Y")
-                        sudah_lewat = tgl_dt.date() <= today_
-                        is_last = (idx == len(rows_list) - 1)
+                        with st.container(horizontal=True):
+                            st.metric("Total Kegiatan", len(df_filtered), border=True)
+                            st.metric("Hadir", hadir_cnt, border=True)
+                            st.metric("Tidak Hadir", tidak_cnt, border=True)
+                            st.metric("Belum Ditandai", len(df_filtered) - hadir_cnt - tidak_cnt, border=True)
 
-                        # Badge status kehadiran
-                        if status == "hadir":
-                            badge_html = '<span class="history-badge-hadir">Hadir</span>'
-                        elif status == "tidak_hadir":
-                            badge_html = '<span class="history-badge-tidak">Tidak Hadir</span>'
-                        else:
-                            badge_html = '<span class="history-badge-netral">Belum Ditandai</span>'
-
-                        # Penyerta — satu baris per nama
-                        peny_list = parse_penyerta(str(row["penyerta"]))
-                        peny_html = "".join(
-                            f'<span style="display:block;margin-bottom:0.1rem;">{p}</span>'
-                            for p in peny_list
-                        ) if peny_list else f'<span>{str(row["penyerta"])}</span>'
-
-                        border_bottom = "border-bottom:1px dashed #ddd8cc;" if not is_last else ""
-
-                        # Kolom: receipt info (kiri) | tombol (kanan, hanya jika sudah lewat)
-                        if sudah_lewat:
-                            col_info, col_btn = st.columns([4, 1])
-                        else:
-                            col_info = st.columns(1)[0]
-                            col_btn = None
-
-                        with col_info:
-                            st.markdown(f"""
-                            <div style="background:#fffef8;
-                                        border-left:1px solid #e2e0d8;
-                                        border-right:{'none' if sudah_lewat else '1px solid #e2e0d8'};
-                                        padding:0.75rem 1.25rem;
-                                        {border_bottom}">
-                                <div class="receipt-item-title" style="margin-bottom:0.3rem;">{row['kegiatan']}</div>
-                                <div class="receipt-item-row">
-                                    <span class="receipt-item-label">Tanggal</span>
-                                    <span class="receipt-item-value">{tgl_fmt}</span>
-                                </div>
-                                <div class="receipt-item-row">
-                                    <span class="receipt-item-label">Lokasi</span>
-                                    <span class="receipt-item-value">{row['lokasi']}</span>
-                                </div>
-                                <div class="receipt-item-row" style="align-items:flex-start;">
-                                    <span class="receipt-item-label">Penyerta</span>
-                                    <div class="receipt-item-value">{peny_html}</div>
-                                </div>
-                                <div style="margin-top:0.35rem;">{badge_html}</div>
+                        st.markdown(f"""
+                        <div class="receipt-box" style="margin-bottom:0;border-radius:4px 4px 0 0;">
+                            <div class="receipt-header">
+                                <h3>Riwayat Kehadiran</h3>
+                                <p>{nama_riwayat}</p>
                             </div>
-                            """, unsafe_allow_html=True)
+                        </div>
+                        """, unsafe_allow_html=True)
 
-                        if col_btn is not None:
-                            with col_btn:
+                        today_ = date.today()
+                        rows_list = list(df_filtered.iterrows())
+
+                        for idx, (_, row) in enumerate(rows_list):
+                            k_id = row.get("id")
+                            unique_key = f"{row['tanggal']}|{row['kegiatan']}|{row['lokasi']}"
+                            status = db_kehadiran_map.get(k_id, st.session_state.user_history_status.get(unique_key, "belum"))
+                            tgl_dt = row["tanggal_dt"]
+                            tgl_fmt = tgl_dt.strftime("%A, %d %B %Y")
+                            sudah_lewat = tgl_dt.date() <= today_
+                            is_last = (idx == len(rows_list) - 1)
+
+                            if status == "hadir":
+                                badge_html = '<span class="history-badge-hadir">Hadir</span>'
+                            elif status == "tidak_hadir":
+                                badge_html = '<span class="history-badge-tidak">Tidak Hadir</span>'
+                            else:
+                                badge_html = '<span class="history-badge-netral">Belum Ditandai</span>'
+
+                            peny_list = parse_penyerta(str(row["penyerta"]))
+                            peny_html = "".join(
+                                f'<span style="display:block;margin-bottom:0.1rem;">{p}</span>'
+                                for p in peny_list
+                            ) if peny_list else f'<span>{str(row["penyerta"])}</span>'
+
+                            border_bottom = "border-bottom:1px dashed #ddd8cc;" if not is_last else ""
+
+                            if sudah_lewat:
+                                col_info, col_btn = st.columns([4, 1])
+                            else:
+                                col_info = st.columns(1)[0]
+                                col_btn = None
+
+                            with col_info:
                                 st.markdown(f"""
                                 <div style="background:#fffef8;
-                                            border-right:1px solid #e2e0d8;
-                                            padding:0.75rem 0.5rem;
-                                            height:100%;
-                                            display:flex;
-                                            flex-direction:column;
-                                            justify-content:center;
-                                            gap:6px;
+                                            border-left:1px solid #e2e0d8;
+                                            border-right:{'none' if sudah_lewat else '1px solid #e2e0d8'};
+                                            padding:0.75rem 1.25rem;
                                             {border_bottom}">
+                                    <div class="receipt-item-title" style="margin-bottom:0.3rem;">{row['kegiatan']}</div>
+                                    <div class="receipt-item-row">
+                                        <span class="receipt-item-label">Tanggal</span>
+                                        <span class="receipt-item-value">{tgl_fmt}</span>
+                                    </div>
+                                    <div class="receipt-item-row">
+                                        <span class="receipt-item-label">Lokasi</span>
+                                        <span class="receipt-item-value">{row['lokasi']}</span>
+                                    </div>
+                                    <div class="receipt-item-row" style="align-items:flex-start;">
+                                        <span class="receipt-item-label">Penyerta</span>
+                                        <div class="receipt-item-value">{peny_html}</div>
+                                    </div>
+                                    <div style="margin-top:0.35rem;">{badge_html}</div>
                                 </div>
                                 """, unsafe_allow_html=True)
-                                if st.button(
-                                    "✓ Hadir",
-                                    key=f"hadir_{unique_key}_{idx}",
-                                    use_container_width=True,
-                                    type="primary" if status != "hadir" else "secondary",
-                                ):
-                                    st.session_state.user_history_status[unique_key] = "hadir"
-                                    st.rerun()
-                                if st.button(
-                                    "✗ Tidak",
-                                    key=f"tidak_{unique_key}_{idx}",
-                                    use_container_width=True,
-                                ):
-                                    st.session_state.user_history_status[unique_key] = "tidak_hadir"
-                                    st.rerun()
 
-                    # Footer receipt
-                    st.markdown(f"""
-                    <div class="receipt-box" style="margin-top:0;border-radius:0 0 4px 4px;
-                         border-top:none;box-shadow:none;">
-                        <div class="receipt-footer">
-                            <div class="receipt-barcode">|||||||||||||||||||||||</div>
-                            {len(df_filtered)} kegiatan
+                            if col_btn is not None:
+                                with col_btn:
+                                    if st.button(
+                                        "✓ Hadir",
+                                        key=f"hadir_{k_id}_{idx}",
+                                        width="stretch",
+                                        type="primary" if status != "hadir" else "secondary",
+                                    ):
+                                        if k_id:
+                                            api_post("kehadiran/", {"kegiatan_id": int(k_id), "nama_pegawai": nama_riwayat, "status": "hadir"})
+                                        st.session_state.user_history_status[unique_key] = "hadir"
+                                        st.session_state.notif = "Kehadiran ditandai: Hadir"
+                                        st.rerun()
+                                    if st.button(
+                                        "✗ Tidak",
+                                        key=f"tidak_{k_id}_{idx}",
+                                        width="stretch",
+                                    ):
+                                        if k_id:
+                                            api_post("kehadiran/", {"kegiatan_id": int(k_id), "nama_pegawai": nama_riwayat, "status": "tidak_hadir"})
+                                        st.session_state.user_history_status[unique_key] = "tidak_hadir"
+                                        st.session_state.notif = "Kehadiran ditandai: Tidak Hadir"
+                                        st.rerun()
+
+                        st.markdown(f"""
+                        <div class="receipt-box" style="margin-top:0;border-radius:0 0 4px 4px;
+                             border-top:none;box-shadow:none;">
+                            <div class="receipt-footer">
+                                <div class="receipt-barcode">|||||||||||||||||||||||</div>
+                                {len(df_filtered)} kegiatan
+                            </div>
                         </div>
-                    </div>
-                    """, unsafe_allow_html=True)
+                        """, unsafe_allow_html=True)
 
-        except requests.exceptions.ConnectionError:
-            st.error("Tidak dapat terhubung ke server.")
-        except requests.exceptions.Timeout:
-            st.error("Koneksi timeout.")
-        except Exception as e:
-            st.error(f"Terjadi kesalahan: {str(e)}")
+            except requests.exceptions.ConnectionError:
+                st.error("Tidak dapat terhubung ke server.")
+            except requests.exceptions.Timeout:
+                st.error("Koneksi timeout.")
+            except Exception as e:
+                st.error(f"Terjadi kesalahan: {str(e)}")
 
-    # Jadwal Terdekat
-    st.markdown("---")
-    st.markdown('<div style="display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-calendar-week" style="color:#14532d;"></i><span style="font-size:1.2rem;font-weight:700;color:#14532d;">Jadwal Terdekat</span></div>', unsafe_allow_html=True)
-    try:
-        resp_jadwal=api_get("jadwal-terdekat/")
-        if resp_jadwal.status_code==200:
-            jadwal=resp_jadwal.json()
-            if jadwal:
-                df=pd.DataFrame(jadwal)
-                df.columns=['Tanggal','Lokasi','Kegiatan','Penyerta']
-                st.dataframe(df, use_container_width=True, hide_index=True)
-            else: st.info("Belum ada jadwal terdekat.")
-        else: st.warning("Gagal memuat jadwal.")
-    except: st.warning("Gagal memuat jadwal.")
+        # Jadwal Terdekat
+        st.markdown("---")
+        st.markdown('<div style="display:flex;align-items:center;gap:8px;"><i class="fa-solid fa-calendar-week" style="color:#14532d;"></i><span style="font-size:1.2rem;font-weight:700;color:#14532d;">Jadwal Terdekat</span></div>', unsafe_allow_html=True)
+        try:
+            resp_jadwal=api_get("jadwal-terdekat/")
+            if resp_jadwal.status_code==200:
+                jadwal=resp_jadwal.json()
+                if jadwal:
+                    df=pd.DataFrame(jadwal)[['tanggal','lokasi','kegiatan','penyerta']]
+                    df.columns=['Tanggal','Lokasi','Kegiatan','Penyerta']
+                    st.dataframe(df, width="stretch", hide_index=True, alt="Jadwal kegiatan terdekat")
+                else: st.info("Belum ada jadwal terdekat.")
+            else: st.warning("Gagal memuat jadwal.")
+        except: st.warning("Gagal memuat jadwal.")
 
 # ════════════════════════════════════════
 # LOGIN ADMIN
@@ -717,8 +838,8 @@ elif st.session_state.page=="admin_dashboard":
 
     st.markdown(f'<div style="display:flex;align-items:center;gap:10px;margin-bottom:1rem;"><i class="fa-solid fa-gauge" style="color:#14532d;"></i><span style="font-size:1.4rem;font-weight:700;color:#14532d;">Dashboard Admin</span><span style="margin-left:auto;background:#dcfce7;color:#15803d;font-weight:600;padding:4px 12px;border-radius:999px;">{st.session_state.username}</span></div>', unsafe_allow_html=True)
 
-    tab1,tab2,tab3,tab4,tab5,tab6=st.tabs([
-        "Input Manual","Google Sheet","Pencarian","Kelola Data","History","Randomize (Dalam Gedung)"
+    tab1,tab2,tab3,tab4,tab5,tab6,tab7,tab8=st.tabs([
+        "Input Manual","Google Sheet","Pencarian","Kelola Data","History","Randomize","Hari Libur","Statistik & Kalender"
     ])
 
     # ── Tab 1: Input Manual ──
@@ -1239,143 +1360,113 @@ elif st.session_state.page=="admin_dashboard":
                 if st.button("Batal", key="confirm_batal_hapus"):
                     st.session_state.confirm_hapus_massal=False; st.rerun()
 
-    # ── Tab 6: Randomize ──
+    # ── Tab 6: Randomize Lengkap (Backend API + Preview Edit) ──
     with tab6:
-        st.subheader("Randomize Jadwal Bulanan (Dalam Gedung)")
-        st.caption("Generate jadwal otomatis untuk hari kerja Senin-Sabtu")
-        st.warning("Pastikan data PIKET PERSALINAN sudah diinput via SPS terlebih dahulu. Jika ada PIKET PERSALINAN MALAM pada suatu hari, maka esok harinya tidak akan digenerate jadwal dalam gedung.")
+        st.subheader("Randomize Jadwal Bulanan")
+        st.caption("Generate jadwal otomatis terintegrasi hari libur nasional & preview sebelum simpan.")
 
-        NAMA_DIECUALIKAN_LOC=["Isep Deni Herdian, S.Kep.,MMRS","Isep Suhendar,SKM"]
+        jenis_rand = st.segmented_control(
+            "Kategori Randomize",
+            ["Dalam Gedung", "Luar Gedung (BOK)", "Luar Gedung (Lainnya)"],
+            default="Dalam Gedung",
+            key="jenis_randomize",
+        )
 
-        rb,ry,rg=st.columns([2,2,1])
-        with rb: bulan_pilih=st.selectbox("Bulan", range(1,13), index=datetime.now().month-1, format_func=lambda x:calendar.month_name[x])
-        with ry: tahun_pilih=st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2030)
-        with rg:
-            st.write("")
-            minggu_pilih=st.selectbox("Minggu ke-",[1,2,3,4,5], index=0)
-            if st.button("Generate Jadwal", use_container_width=True, type="primary"):
-                with st.spinner(f"Menggenerate jadwal untuk minggu ke-{minggu_pilih}..."):
-                    import calendar as cal_mod
-                    import random as rnd_mod
-                    from datetime import timedelta as td_mod
+        rc1, rc2, rc3 = st.columns([2, 2, 1], vertical_alignment="bottom")
+        with rc1:
+            bulan_pilih = st.selectbox(
+                "Bulan", range(1, 13),
+                index=datetime.now().month - 1,
+                format_func=lambda x: calendar.month_name[x],
+                key="rand_bulan",
+            )
+        with rc2:
+            tahun_pilih = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2035, key="rand_tahun")
+        with rc3:
+            loka_karya = st.checkbox("Loka Karya", value=False, key="rand_loka", disabled=(jenis_rand != "Dalam Gedung"))
 
-                    def fn_local(nl): return [n for n in nl if n not in NAMA_DIECUALIKAN_LOC]
-                    def gbr(kws):
-                        s=[n for n in DAFTAR_NAMA if any(kw.lower() in n.lower() for kw in kws)]
-                        return fn_local(s)
-                    def cek_piket_malam(tgl_str):
+        if st.button("Generate Preview Jadwal", type="primary", width="stretch", key="btn_gen_preview"):
+            endpoint_map = {
+                "Dalam Gedung": "randomize-dalam-gedung/",
+                "Luar Gedung (BOK)": "randomize-luar-gedung-bok/",
+                "Luar Gedung (Lainnya)": "randomize-luar-gedung-lainnya/",
+            }
+            payload = {"bulan": int(bulan_pilih), "tahun": int(tahun_pilih), "preview": True}
+            if jenis_rand == "Dalam Gedung":
+                payload["loka_karya"] = loka_karya
+            with st.spinner(f"Menggenerate preview {jenis_rand}..."):
+                try:
+                    resp = api_post(endpoint_map[jenis_rand], payload, auth=True)
+                    if resp.status_code == 200:
+                        res_data = resp.json()
+                        if res_data.get("warning") and not res_data.get("jadwal"):
+                            st.warning(f"{res_data['warning']} — {res_data.get('details', '')}")
+                        else:
+                            jadwal_res = res_data.get("jadwal", [])
+                            st.session_state.randomize_preview = jadwal_res
+                            st.session_state.randomize_preview_meta = {
+                                "jenis": jenis_rand,
+                                "bulan": int(bulan_pilih),
+                                "tahun": int(tahun_pilih),
+                                "skipped": res_data.get("skipped", []),
+                                "sync_info": res_data.get("sync_info", ""),
+                            }
+                            if not jadwal_res:
+                                st.info("Tidak ada jadwal yang dihasilkan untuk periode ini.")
+                    else:
+                        err_msg = resp.json().get("error", resp.text)
+                        st.error(f"Gagal generate: {err_msg}")
+                except Exception as ex:
+                    st.error(f"Terjadi kesalahan: {ex}")
+
+        if st.session_state.randomize_preview:
+            meta = st.session_state.randomize_preview_meta
+            if meta.get("sync_info"):
+                st.info(meta["sync_info"])
+            if meta.get("skipped"):
+                with st.expander(f"Hari/jadwal dilewati ({len(meta['skipped'])})"):
+                    for sk in meta["skipped"]:
+                        st.write(f"- {sk}")
+
+            st.markdown("##### Preview & Edit Sebelum Simpan")
+            df_prev = pd.DataFrame(st.session_state.randomize_preview)
+            for col_req in ["tanggal", "lokasi", "kegiatan", "penyerta"]:
+                if col_req not in df_prev.columns:
+                    df_prev[col_req] = ""
+
+            edited_df = st.data_editor(
+                df_prev,
+                num_rows="dynamic",
+                width="stretch",
+                key="editor_randomize_preview",
+                alt="Preview jadwal hasil randomize yang dapat diedit",
+            )
+
+            sc1, sc2 = st.columns([3, 1])
+            with sc1:
+                if st.button("Simpan Jadwal ke Database", type="primary", width="stretch", key="btn_save_preview"):
+                    records_to_save = edited_df.to_dict("records")
+                    with st.spinner("Menyimpan jadwal..."):
                         try:
-                            r=api_get("kegiatan/", auth=True)
-                            if r.status_code==200:
-                                for item in r.json():
-                                    if item['tanggal']==tgl_str and item['kegiatan']=='PIKET PERSALINAN MALAM': return True
-                        except: pass
-                        return False
-
-                    sdok=gbr(['dr.','drg.']); sper=gbr(['Ners','S.Kep','Amd.Kep','A.Md.Kep'])
-                    sbid=gbr(['Bdn.','S.Tr.Keb','Am.Keb','A.Md.Keb']); sprm=gbr(['Promosi','SKM'])
-                    ssan=gbr(['Sanitarian','S.K.M','A.Md.KL']); sgiz=gbr(['S.Gz','A.Md.Gz'])
-                    pool_ilp=list(set(sper+sbid+sprm+ssan+sgiz))
-                    tp=fn_local(PENDAFTARAN_TETAP); tg=fn_local(BP_GIGI_TETAP)
-                    ta=fn_local(APOTEK_TETAP); tl=fn_local(LAB_TETAP)
-                    tc=PUSTU_CIANGIR; ts=PUSTU_SUMELAP
-                    tadm=fn_local(ADMINISTRASI_TETAP); eadm=fn_local(ADMINISTRASI_EXTRA)
-                    used_week=set(); uc={n:0 for n in pool_ilp+sdok+sper+sbid}
-
-                    def rpf(lst, count=1, excl=None):
-                        excl=excl or set()
-                        av=[x for x in lst if x not in excl and x not in used_week]
-                        if not av: av=[x for x in lst if x not in excl]
-                        if not av or len(av)<count: return []
-                        av.sort(key=lambda x:uc.get(x,0))
-                        return rnd_mod.sample(av[:min(count*3,len(av))], min(count,len(av)))
-
-                    cal_m=cal_mod.monthcalendar(tahun_pilih,bulan_pilih)
-                    mi=minggu_pilih-1
-                    if mi>=len(cal_m): st.error(f"Bulan ini hanya {len(cal_m)} minggu"); st.stop()
-                    week=cal_m[mi]
-                    work_days=[d for idx,d in enumerate(week) if d!=0 and idx<6]
-                    if not work_days: st.warning("Tidak ada hari kerja di minggu ini"); st.stop()
-
-                    hari_names=["Senin","Selasa","Rabu","Kamis","Jumat","Sabtu"]
-                    jadwal_baru=[]; skipped=[]
-
-                    for tgl in work_days:
-                        tgl_str=f"{tahun_pilih}-{bulan_pilih:02d}-{tgl:02d}"
-                        tgl_obj=datetime(tahun_pilih,bulan_pilih,tgl)
-                        nh=hari_names[tgl_obj.weekday()]
-                        tgl_sbl=(tgl_obj-td_mod(days=1)).strftime('%Y-%m-%d')
-                        if cek_piket_malam(tgl_sbl): skipped.append(tgl_str); continue
-                        used_today=set()
-                        if tp:
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'PENDAFTARAN','penyerta':'; '.join(tp)})
-                            used_today.update(tp)
-                        for i in range(1,3):
-                            p=rpf(pool_ilp,1,used_today)
-                            if p: used_today.add(p[0]); used_week.add(p[0]); uc[p[0]]=uc.get(p[0],0)+1
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':f'SKRINING ILP {i}','penyerta':p[0] if p else 'Tidak ada'})
-                        p=rpf(pool_ilp,3,used_today)
-                        if len(p)>=3:
-                            used_today.update(p); used_week.update(p)
-                            for n in p: uc[n]=uc.get(n,0)+1
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'POLI PROLANIS','penyerta':'; '.join(p)})
-                        for i in range(1,3):
-                            dok=rpf(sdok,1,used_today)
-                            if dok: used_today.add(dok[0]); used_week.add(dok[0]); uc[dok[0]]=uc.get(dok[0],0)+1
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':f'KLASTER DEWASA-LANSIA {i}','penyerta':dok[0] if dok else 'Tidak ada'})
-                        for label in ['KLASTER IBU KIA & USG','KLASTER ANAK']:
-                            b=rpf(sbid,2,used_today); d=rpf(sdok,1,used_today)
-                            used_today.update(b); used_week.update(b)
-                            for n in b: uc[n]=uc.get(n,0)+1
-                            if d: used_today.add(d[0]); used_week.add(d[0]); uc[d[0]]=uc.get(d[0],0)+1
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':label,'penyerta':f"{'; '.join(b)}; {d[0] if d else 'Tidak ada'}"})
-                        if nh=="Kamis":
-                            b=rpf(sbid,2,used_today); used_today.update(b); used_week.update(b)
-                            for n in b: uc[n]=uc.get(n,0)+1
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'R. IMUNISASI','penyerta':'; '.join(b) if b else 'Tidak ada'})
-                        p=rpf(sper,1,used_today)
-                        if p: used_today.add(p[0]); used_week.add(p[0]); uc[p[0]]=uc.get(p[0],0)+1
-                        jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'R. TINDAKAN','penyerta':p[0] if p else 'Tidak ada'})
-                        if tg: jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'BP GIGI','penyerta':'; '.join(tg)}); used_today.update(tg)
-                        if ta: jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'APOTEK','penyerta':'; '.join(ta)}); used_today.update(ta)
-                        if tl: jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'LAB','penyerta':'; '.join(tl)}); used_today.update(tl)
-                        if nh=="Selasa":
-                            ptb="Mutia Wulansari.,S.Kep.,Ners"
-                            if ptb not in NAMA_DIECUALIKAN_LOC:
-                                jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'R. TB','penyerta':ptb})
-                                used_today.add(ptb); used_week.add(ptb); uc[ptb]=uc.get(ptb,0)+1
-                        extra=rpf(eadm,2)
-                        sadm=tadm+extra
-                        if sadm:
-                            jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Dalam Gedung','kegiatan':'ADMINISTRASI','penyerta':'; '.join(sadm)})
-                            used_today.update(sadm); used_week.update(sadm)
-                            for n in sadm: uc[n]=uc.get(n,0)+1
-                        jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Pustu Ciangir','kegiatan':'PELAYANAN PUSTU','penyerta':tc})
-                        jadwal_baru.append({'tanggal':tgl_str,'lokasi':'Pustu Sumelap','kegiatan':'PELAYANAN PUSTU','penyerta':ts})
-                        used_today.add(tc); used_today.add(ts)
-
-                    if skipped: st.info(f"Tidak digenerate (H-1 ada PIKET MALAM): {', '.join(skipped)}")
-                    saved=0; ptxt=st.empty(); pbar=st.progress(0)
-                    existing_all=[]
-                    try:
-                        re2=api_get("kegiatan/", auth=True)
-                        if re2.status_code==200: existing_all=re2.json()
-                    except: pass
-                    exist_set={(e['tanggal'],e['kegiatan']) for e in existing_all}
-                    for i,j in enumerate(jadwal_baru):
-                        ptxt.text(f"Menyimpan {i+1}/{len(jadwal_baru)}: {j['kegiatan']}")
-                        pbar.progress((i+1)/len(jadwal_baru))
-                        if (j['tanggal'],j['kegiatan']) not in exist_set:
-                            try:
-                                r=api_post("kegiatan/",j,auth=True)
-                                if r.status_code==201: saved+=1; exist_set.add((j['tanggal'],j['kegiatan']))
-                            except: pass
-                    ptxt.empty(); pbar.empty()
-                    if saved>0: st.session_state.notif=f"Berhasil generate {saved} jadwal minggu ke-{minggu_pilih}!"; st.balloons(); st.rerun()
-                    else: st.error("Gagal menyimpan jadwal. Cek koneksi ke server Django.")
+                            rs = api_post("simpan-jadwal-with-edit/", {"jadwal": records_to_save}, auth=True)
+                            if rs.status_code == 200:
+                                st.session_state.notif = rs.json().get("message", "Jadwal berhasil disimpan!")
+                                st.session_state.randomize_preview = []
+                                st.session_state.randomize_preview_meta = {}
+                                st.balloons()
+                                st.rerun()
+                            else:
+                                st.error(f"Gagal menyimpan: {rs.text}")
+                        except Exception as ex:
+                            st.error(f"Error: {ex}")
+            with sc2:
+                if st.button("Bersihkan Preview", width="stretch", key="btn_clear_preview"):
+                    st.session_state.randomize_preview = []
+                    st.session_state.randomize_preview_meta = {}
+                    st.rerun()
 
         st.markdown("---")
-        st.subheader("Hasil Generate Jadwal")
+        st.subheader("Daftar Jadwal Tersimpan")
         gf1,gf2=st.columns(2)
         with gf1: bulan_filter=st.selectbox("Filter Bulan", range(1,13), index=datetime.now().month-1, format_func=lambda x:calendar.month_name[x], key="filter_bulan")
         with gf2: tahun_filter=st.number_input("Filter Tahun", value=datetime.now().year, key="filter_tahun")
@@ -1387,10 +1478,175 @@ elif st.session_state.page=="admin_dashboard":
                     df=pd.DataFrame(data)
                     df['tanggal']=pd.to_datetime(df['tanggal'])
                     df_f=df[(df['tanggal'].dt.month==bulan_filter)&(df['tanggal'].dt.year==tahun_filter)].sort_values('tanggal')
-                    if not df_f.empty: st.dataframe(df_f[['tanggal','lokasi','kegiatan','penyerta']], use_container_width=True, hide_index=True)
+                    if not df_f.empty: st.dataframe(df_f[['tanggal','lokasi','kegiatan','penyerta']], width="stretch", hide_index=True, alt="Daftar jadwal tersimpan")
                     else: st.info(f"Belum ada jadwal untuk {bulan_filter}/{tahun_filter}")
                 else: st.info("Belum ada data")
         except: st.warning("Gagal mengambil data")
+
+    # ── Tab 7: Hari Libur ──
+    with tab7:
+        st.subheader("Manajemen Hari Libur Nasional & Custom")
+        st.caption("Hari libur di daftar ini otomatis dilewati saat proses Randomize Jadwal.")
+
+        hl1, hl2 = st.columns([2, 1], vertical_alignment="bottom")
+        with hl1:
+            hl_tahun = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2035, key="hl_tahun")
+        with hl2:
+            if st.button("Sync Hari Libur Nasional (API)", type="primary", width="stretch", key="btn_sync_hl"):
+                with st.spinner(f"Mengambil data hari libur tahun {int(hl_tahun)}..."):
+                    try:
+                        r_sync = api_post("sync-hari-libur-api/", {"tahun": int(hl_tahun)}, auth=True)
+                        if r_sync.status_code == 200:
+                            d_sync = r_sync.json()
+                            st.session_state.notif = f"{d_sync.get('message')} ({d_sync.get('created', 0)} baru)"
+                            st.rerun()
+                        else:
+                            st.error(r_sync.json().get("error", r_sync.text))
+                    except Exception as ex:
+                        st.error(f"Gagal sync: {ex}")
+
+        try:
+            r_hl = api_get("hari-libur/", auth=True)
+            hl_all = r_hl.json() if r_hl.status_code == 200 else []
+            hl_year = [h for h in hl_all if str(h.get("tanggal", "")).startswith(str(int(hl_tahun)))]
+
+            if hl_year:
+                df_hl = pd.DataFrame(hl_year)[["id", "tanggal", "keterangan", "jenis"]]
+                df_hl.columns = ["ID", "Tanggal", "Keterangan", "Jenis"]
+                st.dataframe(df_hl[["Tanggal", "Keterangan", "Jenis"]], width="stretch", hide_index=True, alt="Daftar hari libur")
+
+                del_hl_opts = ["—"] + [f"{h['id']} | {h['tanggal']} — {h['keterangan']}" for h in hl_year]
+                hl_del_pick = st.selectbox("Pilih hari libur untuk dihapus", del_hl_opts, key="hl_del_pick")
+                if hl_del_pick != "—":
+                    if st.button("Hapus Hari Libur Terpilih", key="btn_del_hl"):
+                        hl_id = int(hl_del_pick.split(" | ")[0])
+                        r_del = api_delete(f"hari-libur/{hl_id}/")
+                        if r_del.status_code in (200, 204):
+                            st.session_state.notif = "Hari libur dihapus."
+                            st.rerun()
+                        else:
+                            st.error("Gagal menghapus hari libur.")
+            else:
+                st.info(f"Belum ada data hari libur untuk tahun {int(hl_tahun)}.")
+        except Exception as ex:
+            st.error(f"Gagal memuat hari libur: {ex}")
+
+        st.markdown("---")
+        with st.form("form_tambah_libur"):
+            st.markdown("##### Tambah Hari Libur Custom / Cuti Bersama")
+            fl1, fl2, fl3 = st.columns([1, 2, 1])
+            with fl1:
+                lib_tgl = st.date_input("Tanggal", key="lib_tgl_add")
+            with fl2:
+                lib_ket = st.text_input("Keterangan", key="lib_ket_add")
+            with fl3:
+                lib_jenis = st.selectbox("Jenis", ["custom", "cuti_bersama", "nasional"], key="lib_jenis_add")
+            if st.form_submit_button("Tambah Hari Libur"):
+                if not lib_ket.strip():
+                    show_notif("Keterangan wajib diisi.", "error")
+                else:
+                    r_add = api_post("hari-libur/", {
+                        "tanggal": str(lib_tgl),
+                        "keterangan": lib_ket.strip(),
+                        "jenis": lib_jenis,
+                    }, auth=True)
+                    if r_add.status_code == 201:
+                        st.session_state.notif = "Hari libur ditambahkan!"
+                        st.rerun()
+                    else:
+                        show_notif(f"Gagal: {r_add.text}", "error")
+
+    # ── Tab 8: Statistik & Kalender ──
+    with tab8:
+        st.subheader("Statistik Beban Kerja, Kehadiran & Kalender")
+        st1, st2 = st.columns(2)
+        with st1:
+            stat_bulan = st.selectbox(
+                "Bulan", range(1, 13),
+                index=datetime.now().month - 1,
+                format_func=lambda x: calendar.month_name[x],
+                key="stat_bulan",
+            )
+        with st2:
+            stat_tahun = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2035, key="stat_tahun")
+
+        try:
+            r_all_stat = api_get("kegiatan/", auth=True)
+            all_keg = r_all_stat.json() if r_all_stat.status_code == 200 else []
+        except Exception:
+            all_keg = []
+
+        df_stat = pd.DataFrame(all_keg) if all_keg else pd.DataFrame(columns=["tanggal", "lokasi", "kegiatan", "penyerta", "kategori"])
+        if not df_stat.empty:
+            df_stat["tanggal_dt"] = pd.to_datetime(df_stat["tanggal"], errors="coerce")
+            df_period = df_stat[(df_stat["tanggal_dt"].dt.month == stat_bulan) & (df_stat["tanggal_dt"].dt.year == stat_tahun)]
+        else:
+            df_period = df_stat
+
+        # Hitung beban kerja tiap pegawai
+        workload_counts = {nama: 0 for nama in filter_nama(DAFTAR_NAMA)}
+        aktif_pegawai = set()
+        for _, row_p in df_period.iterrows():
+            for p_name in parse_penyerta(str(row_p.get("penyerta", ""))):
+                aktif_pegawai.add(p_name)
+                if p_name in workload_counts:
+                    workload_counts[p_name] += 1
+                else:
+                    workload_counts[p_name] = 1
+
+        dalam_cnt = int((df_period["kategori"] == "dalam_gedung").sum()) if "kategori" in df_period.columns and not df_period.empty else 0
+        luar_cnt = int((df_period["kategori"] == "luar_gedung").sum()) if "kategori" in df_period.columns and not df_period.empty else 0
+
+        with st.container(horizontal=True):
+            st.metric("Total Kegiatan", len(df_period), border=True)
+            st.metric("Dalam Gedung", dalam_cnt, border=True)
+            st.metric("Luar Gedung", luar_cnt, border=True)
+            st.metric("Pegawai Terjadwal", len(aktif_pegawai), border=True)
+
+        st.markdown("---")
+        col_chart, col_tbl = st.columns([3, 2])
+        df_wl = pd.DataFrame([{"Pegawai": k, "Jumlah Jadwal": v} for k, v in workload_counts.items()])
+        df_wl = df_wl.sort_values(["Jumlah Jadwal", "Pegawai"], ascending=[False, True])
+
+        with col_chart:
+            with st.container(border=True):
+                st.markdown("**Top 15 Beban Kerja Pegawai**")
+                top_wl = df_wl.head(15).set_index("Pegawai")
+                st.bar_chart(top_wl, horizontal=True, alt="Grafik beban kerja pegawai bulan terpilih")
+
+        with col_tbl:
+            with st.container(border=True):
+                st.markdown("**Daftar Lengkap Beban Kerja**")
+                st.dataframe(df_wl, width="stretch", hide_index=True, height=380, alt="Tabel beban kerja seluruh pegawai")
+
+        st.markdown("---")
+        st.markdown("##### Rekap Kehadiran Pegawai (Tersimpan di Database)")
+        try:
+            r_rek = api_get("kehadiran-rekap/", params={"bulan": int(stat_bulan), "tahun": int(stat_tahun)}, auth=True)
+            rek_data = r_rek.json() if r_rek.status_code == 200 else []
+            if rek_data:
+                df_rek = pd.DataFrame(rek_data)
+                df_rek["Persentase Hadir (%)"] = (df_rek["hadir"] / df_rek["total"] * 100).round(1)
+                df_rek = df_rek.rename(columns={
+                    "nama_pegawai": "Pegawai",
+                    "hadir": "Hadir",
+                    "tidak_hadir": "Tidak Hadir",
+                    "total": "Total Ditandai",
+                })
+                st.dataframe(df_rek, width="stretch", hide_index=True, alt="Rekap kehadiran pegawai")
+            else:
+                st.info("Belum ada data kehadiran yang ditandai pegawai pada periode ini.")
+        except Exception as ex:
+            st.warning(f"Gagal memuat rekap kehadiran: {ex}")
+
+        st.markdown("---")
+        try:
+            r_lib_stat = api_get(f"hari-libur-tahun/{int(stat_tahun)}/")
+            lib_stat = r_lib_stat.json().get("hari_libur", []) if r_lib_stat.status_code == 200 else []
+        except Exception:
+            lib_stat = []
+        period_records = df_period.drop(columns=["tanggal_dt"], errors="ignore").to_dict("records") if not df_period.empty else []
+        render_calendar_view(int(stat_bulan), int(stat_tahun), period_records, lib_stat, key_prefix="admin_cal")
 
 # ── FOOTER ──
 st.markdown("""

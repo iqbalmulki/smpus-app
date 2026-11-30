@@ -25,4 +25,7 @@ urlpatterns = [
     path('hari-libur-tahun/<int:tahun>/', views.list_hari_libur_tahun, name='hari-libur-tahun'),
     path('auto-sync-hari-libur-tahun-depan/', views.auto_sync_hari_libur_tahun_depan, name='auto-sync-hari-libur-tahun-depan'),
     path('sync-hari-libur-range/', views.sync_hari_libur_range, name='sync-hari-libur-range'),
+    path('kehadiran/', views.kehadiran_list_create, name='kehadiran-list-create'),
+    path('kehadiran-rekap/', views.kehadiran_rekap, name='kehadiran-rekap'),
+    path('jadwal-bulan/<int:tahun>/<int:bulan>/', views.jadwal_bulan_publik, name='jadwal-bulan-publik'),
 ]

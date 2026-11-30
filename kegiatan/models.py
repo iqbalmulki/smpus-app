@@ -50,3 +50,22 @@ class HariLibur(models.Model):
 
     def __str__(self):
         return f"{self.tanggal} - {self.keterangan}"
+
+
+class Kehadiran(models.Model):
+    STATUS_CHOICES = [
+        ('hadir', 'Hadir'),
+        ('tidak_hadir', 'Tidak Hadir'),
+    ]
+
+    kegiatan = models.ForeignKey(Kegiatan, on_delete=models.CASCADE, related_name='kehadiran_list')
+    nama_pegawai = models.CharField(max_length=200)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='hadir')
+    catatan = models.TextField(blank=True, default='')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('kegiatan', 'nama_pegawai')
+
+    def __str__(self):
+        return f"{self.nama_pegawai} - {self.kegiatan} ({self.status})"

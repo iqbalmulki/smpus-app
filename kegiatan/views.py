@@ -9,9 +9,10 @@ from django.contrib.auth import authenticate
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.db import transaction
+from django.db.models import Count, Q
 from django.utils import timezone
-from .models import Kegiatan, HariLibur
-from .serializers import KegiatanSerializer, HariLiburSerializer
+from .models import Kegiatan, HariLibur, Kehadiran
+from .serializers import KegiatanSerializer, HariLiburSerializer, KehadiranSerializer
 from .utils import capitalisasi_judul
 import pandas as pd
 import requests
@@ -464,6 +465,7 @@ def search_user(request):
         qs = qs.filter(penyerta__icontains=nama)
 
     data = [{
+        'id': k.id,
         'tanggal': str(k.tanggal),
         'lokasi': k.lokasi,
         'kegiatan': k.kegiatan,
@@ -483,6 +485,7 @@ def jadwal_terdekat(request):
     today = timezone.now().date()
     qs = Kegiatan.objects.filter(tanggal__gte=today).order_by('tanggal')[:10]
     data = [{
+        'id': k.id,
         'tanggal': str(k.tanggal),
         'lokasi': k.lokasi,
         'kegiatan': k.kegiatan,
@@ -978,7 +981,7 @@ def sync_hari_libur_api(request):
 
 # ─── List Hari Libur per Tahun ───────────────────────────────────────────────
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
+@permission_classes([AllowAny])
 def list_hari_libur_tahun(request, tahun):
     """
     List semua hari libur di tahun tertentu
@@ -1072,3 +1075,88 @@ def sync_hari_libur_range(request):
     
     except ValueError:
         return Response({'error': 'tahun harus angka'}, status=400)
+
+
+# ─── Jadwal Bulanan Publik (untuk Calendar View) ─────────────────────────────
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def jadwal_bulan_publik(request, tahun, bulan):
+    """List seluruh jadwal pada bulan dan tahun tertentu untuk tampilan kalender"""
+    qs = Kegiatan.objects.filter(tanggal__year=tahun, tanggal__month=bulan).order_by('tanggal', 'kegiatan')
+    serializer = KegiatanSerializer(qs, many=True)
+    return Response(serializer.data)
+
+
+# ─── Kehadiran Pegawai (Persistensi DB) ──────────────────────────────────────
+@api_view(['GET', 'POST'])
+@permission_classes([AllowAny])
+def kehadiran_list_create(request):
+    """GET: ambil riwayat kehadiran per pegawai (atau semua jika admin).
+    POST: simpan/update status kehadiran pegawai untuk suatu kegiatan."""
+    if request.method == 'GET':
+        nama = request.query_params.get('nama_pegawai')
+        bulan = request.query_params.get('bulan')
+        tahun = request.query_params.get('tahun')
+
+        if not nama and not (request.user and request.user.is_authenticated):
+            return Response({'error': 'Parameter nama_pegawai diperlukan'}, status=400)
+
+        qs = Kehadiran.objects.select_related('kegiatan').order_by('-kegiatan__tanggal', '-updated_at')
+        if nama:
+            qs = qs.filter(nama_pegawai__iexact=nama.strip())
+        if bulan:
+            qs = qs.filter(kegiatan__tanggal__month=int(bulan))
+        if tahun:
+            qs = qs.filter(kegiatan__tanggal__year=int(tahun))
+
+        serializer = KehadiranSerializer(qs, many=True)
+        return Response(serializer.data)
+
+    kegiatan_id = request.data.get('kegiatan_id')
+    nama_pegawai = (request.data.get('nama_pegawai') or '').strip()
+    status_val = request.data.get('status')
+    catatan = (request.data.get('catatan') or '').strip()
+
+    if not kegiatan_id or not nama_pegawai or status_val not in ('hadir', 'tidak_hadir'):
+        return Response(
+            {'error': 'kegiatan_id, nama_pegawai, dan status (hadir/tidak_hadir) wajib valid'},
+            status=400
+        )
+
+    try:
+        kegiatan_obj = Kegiatan.objects.get(pk=kegiatan_id)
+    except Kegiatan.DoesNotExist:
+        return Response({'error': 'Kegiatan tidak ditemukan'}, status=404)
+
+    obj, created = Kehadiran.objects.update_or_create(
+        kegiatan=kegiatan_obj,
+        nama_pegawai=nama_pegawai,
+        defaults={'status': status_val, 'catatan': catatan},
+    )
+    serializer = KehadiranSerializer(obj)
+    return Response(serializer.data, status=201 if created else 200)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def kehadiran_rekap(request):
+    """Rekap jumlah hadir & tidak hadir per pegawai (khusus admin)"""
+    bulan = request.query_params.get('bulan')
+    tahun = request.query_params.get('tahun')
+
+    qs = Kehadiran.objects.select_related('kegiatan').all()
+    if bulan:
+        qs = qs.filter(kegiatan__tanggal__month=int(bulan))
+    if tahun:
+        qs = qs.filter(kegiatan__tanggal__year=int(tahun))
+
+    rekap = (
+        qs.values('nama_pegawai')
+        .annotate(
+            hadir=Count('id', filter=Q(status='hadir')),
+            tidak_hadir=Count('id', filter=Q(status='tidak_hadir')),
+            total=Count('id'),
+        )
+        .order_by('-total', 'nama_pegawai')
+    )
+    return Response(list(rekap))
