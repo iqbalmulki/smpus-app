@@ -99,7 +99,6 @@ for key, default in [
     ('last_csv_url', ''), ('notif', None), ('pending_delete_ids', []),
     ('user_history_status', {}), ('show_csv_input', False),
     ('confirm_hapus_massal', False),
-    ('randomize_preview', []), ('randomize_preview_meta', {}),
 ]:
     if key not in st.session_state:
         st.session_state[key] = default
@@ -838,8 +837,8 @@ elif st.session_state.page=="admin_dashboard":
 
     st.markdown(f'<div style="display:flex;align-items:center;gap:10px;margin-bottom:1rem;"><i class="fa-solid fa-gauge" style="color:#14532d;"></i><span style="font-size:1.4rem;font-weight:700;color:#14532d;">Dashboard Admin</span><span style="margin-left:auto;background:#dcfce7;color:#15803d;font-weight:600;padding:4px 12px;border-radius:999px;">{st.session_state.username}</span></div>', unsafe_allow_html=True)
 
-    tab1,tab2,tab3,tab4,tab5,tab6,tab7,tab8=st.tabs([
-        "Input Manual","Google Sheet","Pencarian","Kelola Data","History","Randomize","Hari Libur","Statistik & Kalender"
+    tab1,tab2,tab3,tab4,tab5,tab6,tab7=st.tabs([
+        "Input Manual","Google Sheet","Pencarian","Kelola Data","History","Hari Libur","Statistik & Kalender"
     ])
 
     # ── Tab 1: Input Manual ──
@@ -1360,133 +1359,10 @@ elif st.session_state.page=="admin_dashboard":
                 if st.button("Batal", key="confirm_batal_hapus"):
                     st.session_state.confirm_hapus_massal=False; st.rerun()
 
-    # ── Tab 6: Randomize Lengkap (Backend API + Preview Edit) ──
+    # ── Tab 6: Hari Libur ──
     with tab6:
-        st.subheader("Randomize Jadwal Bulanan")
-        st.caption("Generate jadwal otomatis terintegrasi hari libur nasional & preview sebelum simpan.")
-
-        jenis_rand = st.segmented_control(
-            "Kategori Randomize",
-            ["Dalam Gedung", "Luar Gedung (BOK)", "Luar Gedung (Lainnya)"],
-            default="Dalam Gedung",
-            key="jenis_randomize",
-        )
-
-        rc1, rc2, rc3 = st.columns([2, 2, 1], vertical_alignment="bottom")
-        with rc1:
-            bulan_pilih = st.selectbox(
-                "Bulan", range(1, 13),
-                index=datetime.now().month - 1,
-                format_func=lambda x: calendar.month_name[x],
-                key="rand_bulan",
-            )
-        with rc2:
-            tahun_pilih = st.number_input("Tahun", value=datetime.now().year, min_value=2020, max_value=2035, key="rand_tahun")
-        with rc3:
-            loka_karya = st.checkbox("Loka Karya", value=False, key="rand_loka", disabled=(jenis_rand != "Dalam Gedung"))
-
-        if st.button("Generate Preview Jadwal", type="primary", width="stretch", key="btn_gen_preview"):
-            endpoint_map = {
-                "Dalam Gedung": "randomize-dalam-gedung/",
-                "Luar Gedung (BOK)": "randomize-luar-gedung-bok/",
-                "Luar Gedung (Lainnya)": "randomize-luar-gedung-lainnya/",
-            }
-            payload = {"bulan": int(bulan_pilih), "tahun": int(tahun_pilih), "preview": True}
-            if jenis_rand == "Dalam Gedung":
-                payload["loka_karya"] = loka_karya
-            with st.spinner(f"Menggenerate preview {jenis_rand}..."):
-                try:
-                    resp = api_post(endpoint_map[jenis_rand], payload, auth=True)
-                    if resp.status_code == 200:
-                        res_data = resp.json()
-                        if res_data.get("warning") and not res_data.get("jadwal"):
-                            st.warning(f"{res_data['warning']} — {res_data.get('details', '')}")
-                        else:
-                            jadwal_res = res_data.get("jadwal", [])
-                            st.session_state.randomize_preview = jadwal_res
-                            st.session_state.randomize_preview_meta = {
-                                "jenis": jenis_rand,
-                                "bulan": int(bulan_pilih),
-                                "tahun": int(tahun_pilih),
-                                "skipped": res_data.get("skipped", []),
-                                "sync_info": res_data.get("sync_info", ""),
-                            }
-                            if not jadwal_res:
-                                st.info("Tidak ada jadwal yang dihasilkan untuk periode ini.")
-                    else:
-                        err_msg = resp.json().get("error", resp.text)
-                        st.error(f"Gagal generate: {err_msg}")
-                except Exception as ex:
-                    st.error(f"Terjadi kesalahan: {ex}")
-
-        if st.session_state.randomize_preview:
-            meta = st.session_state.randomize_preview_meta
-            if meta.get("sync_info"):
-                st.info(meta["sync_info"])
-            if meta.get("skipped"):
-                with st.expander(f"Hari/jadwal dilewati ({len(meta['skipped'])})"):
-                    for sk in meta["skipped"]:
-                        st.write(f"- {sk}")
-
-            st.markdown("##### Preview & Edit Sebelum Simpan")
-            df_prev = pd.DataFrame(st.session_state.randomize_preview)
-            for col_req in ["tanggal", "lokasi", "kegiatan", "penyerta"]:
-                if col_req not in df_prev.columns:
-                    df_prev[col_req] = ""
-
-            edited_df = st.data_editor(
-                df_prev,
-                num_rows="dynamic",
-                width="stretch",
-                key="editor_randomize_preview",
-                alt="Preview jadwal hasil randomize yang dapat diedit",
-            )
-
-            sc1, sc2 = st.columns([3, 1])
-            with sc1:
-                if st.button("Simpan Jadwal ke Database", type="primary", width="stretch", key="btn_save_preview"):
-                    records_to_save = edited_df.to_dict("records")
-                    with st.spinner("Menyimpan jadwal..."):
-                        try:
-                            rs = api_post("simpan-jadwal-with-edit/", {"jadwal": records_to_save}, auth=True)
-                            if rs.status_code == 200:
-                                st.session_state.notif = rs.json().get("message", "Jadwal berhasil disimpan!")
-                                st.session_state.randomize_preview = []
-                                st.session_state.randomize_preview_meta = {}
-                                st.balloons()
-                                st.rerun()
-                            else:
-                                st.error(f"Gagal menyimpan: {rs.text}")
-                        except Exception as ex:
-                            st.error(f"Error: {ex}")
-            with sc2:
-                if st.button("Bersihkan Preview", width="stretch", key="btn_clear_preview"):
-                    st.session_state.randomize_preview = []
-                    st.session_state.randomize_preview_meta = {}
-                    st.rerun()
-
-        st.markdown("---")
-        st.subheader("Daftar Jadwal Tersimpan")
-        gf1,gf2=st.columns(2)
-        with gf1: bulan_filter=st.selectbox("Filter Bulan", range(1,13), index=datetime.now().month-1, format_func=lambda x:calendar.month_name[x], key="filter_bulan")
-        with gf2: tahun_filter=st.number_input("Filter Tahun", value=datetime.now().year, key="filter_tahun")
-        try:
-            resp=api_get("kegiatan/", auth=True)
-            if resp.status_code==200:
-                data=resp.json()
-                if data:
-                    df=pd.DataFrame(data)
-                    df['tanggal']=pd.to_datetime(df['tanggal'])
-                    df_f=df[(df['tanggal'].dt.month==bulan_filter)&(df['tanggal'].dt.year==tahun_filter)].sort_values('tanggal')
-                    if not df_f.empty: st.dataframe(df_f[['tanggal','lokasi','kegiatan','penyerta']], width="stretch", hide_index=True, alt="Daftar jadwal tersimpan")
-                    else: st.info(f"Belum ada jadwal untuk {bulan_filter}/{tahun_filter}")
-                else: st.info("Belum ada data")
-        except: st.warning("Gagal mengambil data")
-
-    # ── Tab 7: Hari Libur ──
-    with tab7:
         st.subheader("Manajemen Hari Libur Nasional & Custom")
-        st.caption("Hari libur di daftar ini otomatis dilewati saat proses Randomize Jadwal.")
+        st.caption("Hari libur di daftar ini otomatis ditandai pada Kalender Bulanan.")
 
         hl1, hl2 = st.columns([2, 1], vertical_alignment="bottom")
         with hl1:
@@ -1556,8 +1432,8 @@ elif st.session_state.page=="admin_dashboard":
                     else:
                         show_notif(f"Gagal: {r_add.text}", "error")
 
-    # ── Tab 8: Statistik & Kalender ──
-    with tab8:
+    # ── Tab 7: Statistik & Kalender ──
+    with tab7:
         st.subheader("Statistik Beban Kerja, Kehadiran & Kalender")
         st1, st2 = st.columns(2)
         with st1:
